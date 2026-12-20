@@ -3,7 +3,7 @@
 Define a Basket and a Benchmark portfolio of Yahoo Finance tickers or ISINs
 with weights, choose a base currency and an optional start date. The tool
 downloads max history (dividend-adjusted), converts everything to the base
-currency and plots the normalized total-return comparison of the two
+currency (ECB reference rates, Yahoo FX only where the ECB has none) and plots the normalized total-return comparison of the two
 portfolios (with each one's end value tagged at the right edge), their
 30-day rolling realized volatility, their drawdown (with max drawdown)
 and their yearly return difference. The chart is shown in a window and
@@ -15,6 +15,7 @@ are compared on month-end values.
 """
 
 import difflib
+import io
 import queue
 import re
 import threading
@@ -50,19 +51,91 @@ def to_date_index(s):
     return out
 
 
-_fx_cache = {}
+_fx_cache = {}     # (src, target) -> (rate series, source description)
+_ecb_cache = {}    # currency -> units per 1 EUR, or None if the ECB has no rate
+
+
+def ecb_rate(ccy):
+    """ECB reference rate: units of `ccy` per 1 EUR (daily fixing, 14:15 CET, since 1999)."""
+    if ccy == "EUR":
+        return None
+    if ccy not in _ecb_cache:
+        s = None
+        try:
+            r = requests.get(
+                f"https://data-api.ecb.europa.eu/service/data/EXR/D.{ccy}.EUR.SP00.A",
+                params={"format": "csvdata"}, timeout=30,
+            )
+            if r.status_code == 200 and r.text.strip():
+                df = pd.read_csv(io.StringIO(r.text))
+                s = pd.Series(pd.to_numeric(df["OBS_VALUE"], errors="coerce").values,
+                              index=pd.to_datetime(df["TIME_PERIOD"])).dropna().sort_index()
+                s = s[s > 0]
+                # discontinued series (e.g. TWD, ARS since 2020) are still served
+                if s.empty or s.index[-1] < pd.Timestamp.now() - pd.Timedelta(days=14):
+                    s = None
+        except (requests.RequestException, KeyError, ValueError):
+            s = None
+        _ecb_cache[ccy] = s
+    return _ecb_cache[ccy]
+
+
+def ecb_cross(src, target):
+    """Units of `target` per 1 `src` from ECB reference rates, or None."""
+    eur_src, eur_tgt = ecb_rate(src), ecb_rate(target)
+    if (src != "EUR" and eur_src is None) or (target != "EUR" and eur_tgt is None):
+        return None
+    if src == "EUR":
+        return eur_tgt
+    if target == "EUR":
+        return 1 / eur_src
+    return (eur_tgt / eur_src).dropna()
+
+
+def yahoo_fx(src, target):
+    fx = yf.Ticker(f"{src}{target}=X").history(period="max", auto_adjust=True)["Close"]
+    return to_date_index(fx[fx > 0]) if not fx.empty else None
 
 
 def fx_to_target(src, target):
+    """Units of `target` per 1 `src`, daily.
+
+    Uses ECB reference rates (cross via EUR). Yahoo's FX history has bad
+    ticks and records some big moves a day late (e.g. the SNB decisions of
+    2011-09-06 and 2015-01-15), so it only fills in before the ECB data
+    starts (1999) and for currencies the ECB doesn't publish.
+    """
     if src == target or not src or src in ("NONE", "None"):
         return None
     key = (src, target)
     if key not in _fx_cache:
-        fx = yf.Ticker(f"{src}{target}=X").history(period="max", auto_adjust=True)["Close"]
-        if fx.empty:
-            raise ValueError(f"No FX data for {src}{target}=X")
-        _fx_cache[key] = to_date_index(fx)
+        ecb = ecb_cross(src, target)
+        yahoo = None
+        if ecb is None or ecb.index[0] > pd.Timestamp("1999-01-05"):
+            try:
+                yahoo = yahoo_fx(src, target)
+            except Exception:
+                yahoo = None
+        if ecb is None and yahoo is None:
+            raise ValueError(f"No FX data for {src}->{target} (ECB or Yahoo {src}{target}=X)")
+        if ecb is None:
+            _fx_cache[key] = (yahoo, f"Yahoo {src}{target}=X")
+        elif yahoo is None or yahoo.index[0] >= ecb.index[0]:
+            _fx_cache[key] = (ecb, "ECB")
+        else:
+            early = yahoo[yahoo.index < ecb.index[0]]
+            _fx_cache[key] = (pd.concat([early, ecb]),
+                              f"Yahoo until {early.index[-1].date()}, then ECB")
     return _fx_cache[key]
+
+
+def convert(close, currency, target):
+    """Convert a price series into `target`; returns (series, FX source)."""
+    res = fx_to_target(currency, target)
+    if res is None:
+        return close, "no conversion"
+    fx, source = res
+    return (close * fx.reindex(close.index, method="ffill")).dropna(), source
 
 
 ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
@@ -238,13 +311,11 @@ def load_morningstar(isin, sec, target, log):
         # series; keep only the days the fund actually published a NAV
         close = (1 + cumret / 100).reindex(nav.index, method="ffill").dropna()
     currency = sec["PriceCurrency"]
-    fx = fx_to_target(currency, target)
-    if fx is not None:
-        close = (close * fx.reindex(close.index, method="ffill")).dropna()
+    close, fx_src = convert(close, currency, target)
     meta = {"name": sec["Name"], "isin": isin}
     log(f"  {isin}: {meta['name']} (Morningstar)")
     log(f"  {isin}: {close.index[0].date()} to {close.index[-1].date()} "
-        f"({len(close)} prices, {currency}->{target})")
+        f"({len(close)} prices, {currency}->{target}, FX: {fx_src})")
     return close, meta
 
 
@@ -255,13 +326,11 @@ def load_asset(ticker, target, known_isin, log):
         raise ValueError(f"No price data for {ticker}")
     close = to_date_index(hist["Close"])
     currency = tk_.fast_info["currency"]
-    fx = fx_to_target(currency, target)
-    if fx is not None:
-        close = (close * fx.reindex(close.index, method="ffill")).dropna()
+    close, fx_src = convert(close, currency, target)
     meta = get_meta(tk_, ticker, known_isin)
     log(f"  {ticker}: {meta['name']} (ISIN: {meta['isin'] or 'n/a'})")
     log(f"  {ticker}: {close.index[0].date()} to {close.index[-1].date()} "
-        f"({len(close)} days, {currency}->{target})")
+        f"({len(close)} days, {currency}->{target}, FX: {fx_src})")
     return close, meta
 
 

@@ -15,7 +15,7 @@ In the window you enter:
    that all assets have data for
 
 On *Compare* it downloads the maximum available dividend-adjusted price
-history, converts every asset into the base currency using Yahoo FX rates and
+history, converts every asset into the base currency (see *FX rates* below) and
 computes both portfolios as buy-and-hold: the weights apply on the first day
 of the comparison period, with no rebalancing. Progress is shown in the log
 below the tables. It then plots:
@@ -50,6 +50,16 @@ python asset_comparison_tool.py
 Prices are dividend-adjusted (`auto_adjust=True`), so the comparison reflects
 total return, not just price return. Data quality is limited by what Yahoo
 Finance provides.
+
+## FX rates
+
+Currencies are converted with the ECB reference rates (daily fixing at
+14:15 CET, crossed via EUR, e.g. USD/CHF = EUR/CHF ÷ EUR/USD). Yahoo's FX
+history has bad ticks and records some big moves a day late (the SNB
+decisions of 2011-09-06 and 2015-01-15), which distorts drawdowns and
+volatility. Yahoo FX is used only before the ECB data starts (1999) and for
+currencies the ECB doesn't publish (or no longer publishes, e.g. TWD). The log
+shows which source was used for each asset.
 
 ## Funds not on Yahoo Finance
 
