@@ -1,26 +1,39 @@
 # asset_comparison
 
-Interactive command-line tool to compare the total return of stocks, ETFs or
-other assets from Yahoo Finance in a common base currency.
+Desktop tool (tkinter GUI) to compare the total return of two weighted
+portfolios of stocks, ETFs or funds, a **Basket** and a **Benchmark**, in a
+common base currency.
 
-On start it asks for:
+In the window you enter:
 
-1. **Tickers** — two or more Yahoo Finance symbols, separated by comma or
-   space (e.g. `ADWI.SW, VT`)
+1. **Basket** and **Benchmark** — up to 10 Yahoo Finance tickers or ISINs
+   each, with weights in percent that add up to 100 (e.g. `VT` 100% vs
+   `VTI` 100%). *Equally weight* spreads 100% evenly over the filled rows.
+   An ISIN is looked up on Yahoo Finance and its first listing is used.
 2. **Base currency** — e.g. `CHF`, `EUR`, `USD` (defaults to CHF)
+3. **Start date** (optional) — `YYYY-MM-DD`, or `0` for the longest period
+   that all assets have data for
 
-It then downloads the maximum available dividend-adjusted price history,
-converts every asset into the base currency using Yahoo FX rates, and plots:
+On *Compare* it downloads the maximum available dividend-adjusted price
+history, converts every asset into the base currency using Yahoo FX rates and
+computes both portfolios as buy-and-hold: the weights apply on the first day
+of the comparison period, with no rebalancing. Progress is shown in the log
+below the tables. It then plots:
 
-- **Total return comparison** — all assets normalized to 100 at the first
-  common date, with the CAGR of each asset in the legend
-- **Yearly return difference** (only when comparing exactly two assets with at
-  least two full years of overlapping history) — green/red bars showing which
-  asset won each year, in percentage points
+- **Total return comparison** — both portfolios normalized to 100 at the
+  start, with each portfolio's CAGR and holdings in the legend and its end
+  value tagged at the right edge
+- **Rolling realized volatility** — 30-day, annualized
+- **Drawdown** — the fall from the running peak, with each portfolio's max
+  drawdown in the legend
+- **Yearly return difference** (Basket − Benchmark) — green/red bars showing
+  which portfolio won each calendar year after the start year, in percentage
+  points (shown when there are at least two such years)
 
-The chart is also saved as `asset_comparison.png` in the working directory.
+The chart opens in a window with zoom and pan, and is also saved as
+`asset_comparison.png` in the working directory.
 
-![Example output](asset_comparison.png)
+![Example output: VT vs VTI in CHF](asset_comparison.png)
 
 ## Installation
 
