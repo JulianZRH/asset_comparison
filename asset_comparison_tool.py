@@ -4,9 +4,10 @@ Define a Basket and a Benchmark portfolio of Yahoo Finance tickers or ISINs
 with weights, choose a base currency and an optional start date. The tool
 downloads max history (dividend-adjusted), converts everything to the base
 currency and plots the normalized total-return comparison of the two
-portfolios, their 30-day rolling realized volatility, their drawdown
-(with max drawdown) and their yearly return difference. The chart is
-shown in a window and also saved as asset_comparison.png.
+portfolios (with each one's end value tagged at the right edge), their
+30-day rolling realized volatility, their drawdown (with max drawdown)
+and their yearly return difference. The chart is shown in a window and
+also saved as asset_comparison.png.
 
 ISINs that Yahoo Finance doesn't list (e.g. Swiss pension-plan funds) are
 loaded from Morningstar. If such a fund is only priced monthly, all assets
@@ -31,6 +32,7 @@ import requests
 import yfinance as yf
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
+from matplotlib.transforms import Affine2D
 
 N_ROWS = 10
 
@@ -338,6 +340,44 @@ def portfolio_label(pname, w, metas, cagr):
     return "\n".join(lines)
 
 
+def tag_end_values(ax, df, colors, target, fontsize=9):
+    """Mark each line's last point and show its value in a tag just right of
+    the plot area, at the line's height and framed in the line's color.
+
+    The tags are positioned at draw time, so they follow zooming and window
+    resizing; tags that would overlap are pushed apart vertically. A tag is
+    hidden while its line's end is zoomed out of view.
+    """
+    cols = list(df.columns)
+    last = df.iloc[-1]
+    pad = 0.3  # box padding, in fontsize units
+
+    def tag_ys(renderer):
+        ys = [ax.get_yaxis_transform().transform((0, last[c]))[1] for c in cols]
+        height = renderer.points_to_pixels(fontsize * (1.2 + 2 * pad) + 3)
+        order = sorted(range(len(ys)), key=ys.__getitem__)
+        placed = list(ys)
+        for lo, hi in zip(order, order[1:]):
+            placed[hi] = max(placed[hi], placed[lo] + height)
+        # center the spread-out tags on the line ends
+        shift = sum(p - y for p, y in zip(placed, ys)) / len(ys)
+        return [p - shift for p in placed]
+
+    def tag_position(i):
+        def transform(renderer):
+            x = ax.bbox.x1 + renderer.points_to_pixels(fontsize * pad + 4)
+            return Affine2D().translate(x, tag_ys(renderer)[i])
+        return transform
+
+    for i, c in enumerate(cols):
+        ax.plot(df.index[-1:], df[c].iloc[-1:], "o", color=colors[c], markersize=4)
+        ax.annotate(f"{target} {last[c]:,.2f}", xy=(df.index[-1], last[c]),
+                    xytext=(0, 0), textcoords=tag_position(i),
+                    ha="left", va="center", fontsize=fontsize,
+                    bbox=dict(boxstyle=f"round,pad={pad}", fc="white",
+                              ec=colors[c], lw=1.5))
+
+
 def make_figure(df, weights, metas, target):
     cols = list(df.columns)
     years = (df.index[-1] - df.index[0]).days / 365.25
@@ -378,6 +418,7 @@ def make_figure(df, weights, metas, target):
     ax1.legend(fontsize=9)
     ax1.grid(True, alpha=0.3)
     ax1.yaxis.set_major_formatter(mticker.FormatStrFormatter(f"{target} %.0f"))
+    tag_end_values(ax1, df, colors, target)
 
     for c in cols:
         ax_vol.plot(vol.index, vol[c], label=c, color=colors[c], linewidth=1.0)
@@ -575,6 +616,9 @@ class App:
         win = tk.Toplevel(self.root)
         win.title("Comparison result")
         canvas = FigureCanvasTkAgg(fig, master=win)
+        # refit the margins to the window, so that the end-value tags and the
+        # axis labels are not cut off when the window is smaller than the figure
+        canvas.mpl_connect("resize_event", lambda event: fig.tight_layout())
         canvas.draw()
         NavigationToolbar2Tk(canvas, win)
         canvas.get_tk_widget().pack(fill="both", expand=True)
